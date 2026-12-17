@@ -134,6 +134,7 @@ here, which is 3.
 | [`NoPreprocess`](@ref) | nothing; ZNCC alone | 0 | already-normalized imagery, or a baseline |
 | [`Highpass`](@ref) | subtracts a windowed local mean | 2 | the default; optical imagery, most cases |
 | [`Wallis`](@ref) | normalizes local mean and variance | 4 | scenes mixing high- and low-contrast ground, such as shadow beside snow |
+| [`WallisHighpass`](@ref) | `Wallis` normalization of a second-order box high-pass | 6 | as `Wallis`, where slow brightness changes between dates limit the match |
 | [`WallisGapfill`](@ref) | `Wallis`, filling interior gaps with matched noise | 37 | imagery with interior holes, such as Landsat 7 after the scan line corrector failure |
 | [`Sobel`](@ref) | sum of the x and y Sobel derivatives; directional, not a gradient magnitude | 2 | edge-dominated scenes; discards flat texture |
 | [`Laplacian`](@ref) | second derivative of the decibel image | 2 | radar amplitude |
@@ -153,7 +154,7 @@ inside that region to match what filtering the whole scene would give. It is an 
 processing sizes its halo from it:
 
 ```@example prep
-for method in (NoPreprocess(), Highpass(), Highpass(; width = 21), Wallis(), Sobel(), Laplacian())
+for method in (NoPreprocess(), Highpass(), Highpass(; width = 21), Wallis(), WallisHighpass(), Sobel(), Laplacian())
     println(rpad(string(method), 22), " reach ", AutoRIFT.filter_reach(method))
 end
 ```

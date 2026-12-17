@@ -20,6 +20,7 @@ const SYMBOL2SIMILARITY = Dict{Symbol,SimilarityMeasure}(
 const SYMBOL2PREPROCESS = Dict{Symbol,Any}(
     :highpass       => Highpass,
     :wallis         => Wallis,
+    :wallis_highpass => WallisHighpass,
     :wallis_gapfill => WallisGapfill,
     :sobel          => Sobel,
     :laplacian      => Laplacian,

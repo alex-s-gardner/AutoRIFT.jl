@@ -280,6 +280,9 @@ preprocess(img::AbstractMatrix{<:Real}, mask::AbstractMatrix{Bool}, m::Highpass)
 preprocess(img::AbstractMatrix{<:Real}, mask::AbstractMatrix{Bool}, m::Wallis) =
     _filtered(wallis(img, mask, m.width, m.min_std), mask, m.width)
 
+preprocess(img::AbstractMatrix{<:Real}, mask::AbstractMatrix{Bool}, m::WallisHighpass) =
+    _filtered(wallis_highpass(img, mask, m.width, m.min_std), mask, m.width)
+
 preprocess(img::AbstractMatrix{<:Real}, mask::AbstractMatrix{Bool}, m::WallisGapfill) =
     preprocess(img, mask, m, UInt64(0))
 
@@ -760,7 +763,7 @@ preprocess(::AbstractMatrix{<:Real}, ::AbstractMatrix{Bool}, ::Deramp) = throw(A
 # `Union` in one method rather than one per filter, because the message is the same and the list
 # of amplitude filters is the thing being described.
 function preprocess(::AbstractMatrix{<:Complex}, ::AbstractMatrix{Bool},
-                    m::Union{Highpass,Wallis,WallisGapfill,Sobel,Laplacian,Decibel})
+                    m::Union{Highpass,Wallis,WallisHighpass,WallisGapfill,Sobel,Laplacian,Decibel})
     throw(ArgumentError(
         "`$(nameof(typeof(m)))` is an amplitude filter and the image is complex. Applying it " *
         "would mix amplitude and phase structure into each other rather than filtering either. " *
@@ -794,14 +797,14 @@ end
 Whether `method`'s own `preprocess` already zeroed every non-finite output and cleared those pixels
 in the mask.
 
-True for [`Highpass`](@ref), [`Wallis`](@ref), [`Sobel`](@ref), and [`Laplacian`](@ref), which
+True for [`Highpass`](@ref), [`Wallis`](@ref), [`WallisHighpass`](@ref), [`Sobel`](@ref), and [`Laplacian`](@ref), which
 finish with `AutoRIFT._filtered_finish!`. Running [`replace_nonfinite`](@ref) over their output
 would allocate two full-size arrays and change nothing. The default is `false`, which for a
 method that does not zero non-finite values adds a redundant pass rather than passing non-finite
 values to the correlator.
 """
 _finishes_nonfinite(::PreprocessMethod) = false
-_finishes_nonfinite(::Union{Highpass,Wallis,Sobel,Laplacian}) = true
+_finishes_nonfinite(::Union{Highpass,Wallis,WallisHighpass,Sobel,Laplacian}) = true
 
 """
     AutoRIFT._slabbable(method) -> Bool
@@ -912,18 +915,52 @@ function wallis!(out::AbstractMatrix{Float32}, img::AbstractMatrix, mask::Abstra
     w = Int(width)
     mean = _masked_boxmean(img, mask, w)
     sd = _masked_boxstd(img, mask, mean, w)
+    return _normalize!(out, img, mask, mean, sd, min_std)
+end
+
+# `(img - center) / max(sd, min_std)` where `mask` holds and both statistics are finite, `NaN` elsewhere.
+# A window with no contrast at all carries no texture to normalise, so the result there is undefined
+# rather than infinite.
+function _normalize!(out::AbstractMatrix{Float32}, img::AbstractMatrix, mask::AbstractMatrix{Bool},
+                     center::AbstractMatrix{Float32}, sd::AbstractMatrix{Float32}, min_std::Real)
     floor_sd = Float32(min_std)
     @inbounds for i in eachindex(out)
-        if !mask[i] || !isfinite(mean[i]) || !isfinite(sd[i])
+        if !mask[i] || !isfinite(center[i]) || !isfinite(sd[i])
             out[i] = NaN32
             continue
         end
         s = max(sd[i], floor_sd)
-        # A window with no contrast at all carries no texture to normalise, so the
-        # result is undefined rather than infinite.
-        out[i] = s > 0 ? (Float32(img[i]) - mean[i]) / s : NaN32
+        out[i] = s > 0 ? (Float32(img[i]) - center[i]) / s : NaN32
     end
     return out
+end
+
+"""
+    wallis_highpass(img, mask, width, min_std = 0.0) -> Matrix{Float32}
+
+[`WallisHighpass`](@ref): `(I − 2·box(I) + box(box(I))) / std(I)` over `width`-wide windows. Both box means
+and the standard deviation are taken over valid pixels only, as [`wallis`](@ref) takes them. Invalid pixels
+and pixels whose window has no contrast are `NaN`.
+"""
+wallis_highpass(img::AbstractMatrix, mask::AbstractMatrix{Bool}, width::Integer, min_std::Real = 0.0) =
+    wallis_highpass!(Matrix{Float32}(undef, size(img)), img, mask, width, min_std)
+
+# `wallis_highpass` into `out`, which shares `img`'s axes. The box means and the standard deviation are
+# still allocated per call.
+function wallis_highpass!(out::AbstractMatrix{Float32}, img::AbstractMatrix, mask::AbstractMatrix{Bool},
+                          width::Integer, min_std::Real = 0.0)
+    axes(out) == axes(img) == axes(mask) || throw(DimensionMismatch(
+        "out, img and mask must share axes"))
+    w = Int(width)
+    mean = _masked_boxmean(img, mask, w)
+    sd = _masked_boxstd(img, mask, mean, w)
+    # `center` becomes `2·box(I) − box(box(I))`, so `img − center` is the second-order high-pass. A valid
+    # pixel's own window holds it, so its box mean is finite and `mask` selects the means to average.
+    center = _masked_boxmean(mean, mask, w)
+    @inbounds for i in eachindex(center)
+        center[i] = 2 * mean[i] - center[i]
+    end
+    return _normalize!(out, img, mask, center, sd, min_std)
 end
 
 # Box mean over valid pixels only, via separable running sums with a parallel count.
