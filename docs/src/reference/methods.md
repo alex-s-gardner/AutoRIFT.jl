@@ -37,6 +37,7 @@ PreprocessMethod
 NoPreprocess
 Highpass
 Wallis
+WallisHighpass
 WallisGapfill
 Laplacian
 Sobel

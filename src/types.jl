@@ -297,6 +297,33 @@ end
 Wallis(; width = 5, min_std = 0.0) = Wallis(width, min_std)
 
 """
+    WallisHighpass(; width = 5, min_std = 0.0)
+
+A locally normalized second-order high-pass: the image minus twice its `width`-wide box mean plus the
+box mean of that box mean, divided by the local standard deviation over a `width`-wide window,
+
+    (I − 2·box(I) + box(box(I))) / std(I).
+
+It equals [`Wallis`](@ref) followed by [`Highpass`](@ref) of the same width wherever the local standard
+deviation is constant across the `2width − 1` window the two box means reach. Near zero frequency the
+box high-pass passes signal in proportion to `f²`; this squared form passes it in proportion to `f⁴`, so
+it suppresses slow brightness changes, such as shading and illumination that differ between dates, more
+strongly than [`Wallis`](@ref) while passing the same fine texture. `width` must be odd and at least 3;
+`min_std` floors the divisor as in [`Wallis`](@ref).
+"""
+struct WallisHighpass <: PreprocessMethod
+    width::Int
+    min_std::Float64
+
+    function WallisHighpass(width::Integer, min_std::Real)
+        min_std >= 0 ||
+            throw(ArgumentError("`min_std` must be >= 0, got $min_std"))
+        return new(_check_filter_width(width, :WallisHighpass), Float64(min_std))
+    end
+end
+WallisHighpass(; width = 5, min_std = 0.0) = WallisHighpass(width, min_std)
+
+"""
     WallisGapfill(; width = 5, min_std = 0.25)
 
 [`Wallis`](@ref) plus synthetic infill of interior no-data gaps, for Landsat-7 imagery acquired after
@@ -576,7 +603,7 @@ angles(m::RotationSearch) = m.angles .- m.about
 Side length of the filter window, or `0` for methods that take no window.
 """
 filter_width(::Union{NoPreprocess,Decibel,Deramp}) = 0
-filter_width(m::Union{Highpass,Wallis,WallisGapfill,Sobel,Laplacian}) = m.width
+filter_width(m::Union{Highpass,Wallis,WallisHighpass,WallisGapfill,Sobel,Laplacian}) = m.width
 # A whole-image FFT, so there is no local window and a block halo has nothing to widen. The band masks are
 # global by construction: a frequency-domain reject cannot be computed on a tile without changing what it
 # rejects, which is why `Destripe` runs before blocking rather than inside it.
@@ -586,12 +613,14 @@ filter_width(::Destripe) = 0
     AutoRIFT._poolable(method::PreprocessMethod) -> Bool
 
 Whether `_prepare_block` pools its buffers for `method`, and so whether a [`FilterTileCache`](@ref) can
-cache its output: true for [`Highpass`](@ref) and [`Wallis`](@ref), the two filters a production driver
+cache its output: true for [`Highpass`](@ref), [`Wallis`](@ref) and [`WallisHighpass`](@ref), the filters a production driver
 runs inside the correlator, which share an in-place form ([`AutoRIFT._filter_into!`](@ref)). Every other
 method allocates per block (`_prepare_block`'s generic fallback) and is not cached.
 """
 _poolable(::PreprocessMethod) = false
-_poolable(::Union{Highpass,Wallis}) = true
+# The filters with an in-place form (`AutoRIFT._filter_into!`), which blocks pool and `FilterTileCache` holds.
+const _PooledFilter = Union{Highpass,Wallis,WallisHighpass}
+_poolable(::_PooledFilter) = true
 
 """
     AutoRIFT.filter_reach(method::PreprocessMethod) -> Int
@@ -622,6 +651,9 @@ filter_reach(m::PreprocessMethod) = filter_width(m) ÷ 2
 # variance terms themselves are both single windows of the raw image and reach half this, which is
 # what `test/tile.jl` measures — so this is the bound, and the test asserts it as one.
 filter_reach(m::Wallis) = 2 * (filter_width(m) ÷ 2)
+
+# `WallisHighpass`'s box mean of a box mean reaches two half-widths, the bound `Wallis` declares.
+filter_reach(m::WallisHighpass) = 2 * (filter_width(m) ÷ 2)
 
 # `WallisGapfill` reaches much further than its window, because deciding *whether* a pixel is filled
 # is a distance-transform question rather than a windowed one: an invalid pixel is an interior gap

@@ -1,4 +1,4 @@
-using AutoRIFT: ImagePair, preprocess, replace_nonfinite, highpass, wallis, valid, Destripe, destripe,
+using AutoRIFT: ImagePair, preprocess, replace_nonfinite, highpass, wallis, valid, WallisHighpass, Destripe, destripe,
                 workspace, correlate!, peak_offset, bytescale
 
 @testset "ImagePair construction" begin
@@ -107,6 +107,30 @@ end
     # differed fivefold.
     @test 0.5 < Statistics.std(lo) / Statistics.std(hi) < 2.0
     @test Statistics.std(img[:, 1:(n ÷ 2)]) / Statistics.std(img[:, (n ÷ 2 + 1):end]) < 0.3
+end
+
+@testset "wallis_highpass is Wallis then a high-pass where contrast is uniform" begin
+    # Uniform-contrast texture: the local standard deviation is close to constant across the 9-pixel reach of
+    # the two box means, so the single pass and the two passes agree closely; they differ where contrast
+    # changes, which is the approximation the filter makes.
+    n = 200
+    img = 100 .+ 20 .* synthetic_texture(n; seed = 7)
+    mask = trues(n, n)
+    single = AutoRIFT.wallis_highpass(img, mask, 5)
+    w, wv = preprocess(img, mask, Wallis(5, 0.0))
+    two, tv = preprocess(w, wv, Highpass(5))
+    inner = 10:(n - 10)
+    a = vec(single[inner, inner]); b = vec(two[inner, inner])
+    @test Statistics.cor(a, b) > 0.97
+    # And it is a stronger high-pass than Wallis alone: a slow ramp added to the scene changes the output
+    # less.
+    ramp = Float32.(0.5 .* (1:n)) * ones(Float32, n)'
+    d1 = AutoRIFT.wallis_highpass(img .+ ramp, mask, 5) .- single
+    d0 = AutoRIFT.wallis(img .+ ramp, mask, 5) .- AutoRIFT.wallis(img, mask, 5)
+    @test Statistics.std(d1[inner, inner]) < Statistics.std(d0[inner, inner])
+    # A uniform window has no contrast, so the output is undefined there, as for Wallis.
+    @test all(isnan, AutoRIFT.wallis_highpass(fill(5.0f0, 20, 20), trues(20, 20), 5))
+    @test AutoRIFT.params(; preprocess = :wallis_highpass).preprocess == WallisHighpass(5, 0.0)
 end
 
 @testset "wallis handles a zero-variance window" begin
@@ -390,7 +414,7 @@ end
     # methods -- but no `preprocess` method, so each threw a `MethodError` from inside the run.
     img = synthetic_texture(40; seed = 9) .* 1000.0f0 .+ 500.0f0
     mask = trues(40, 40)
-    for m in (NoPreprocess(), Highpass(; width = 5), Wallis(), WallisGapfill(),
+    for m in (NoPreprocess(), Highpass(; width = 5), Wallis(), WallisHighpass(), WallisGapfill(),
               Sobel(), Laplacian(), Decibel())
         out, v = preprocess(img, mask, m)
         @test size(out) == size(img)
@@ -403,7 +427,7 @@ end
     # probably wants instead.
     cimg = rand(ComplexF32, 16, 16)
     cmask = trues(16, 16)
-    for m in (Highpass(), Wallis(), WallisGapfill(), Sobel(), Laplacian(), Decibel())
+    for m in (Highpass(), Wallis(), WallisHighpass(), WallisGapfill(), Sobel(), Laplacian(), Decibel())
         @test_throws "amplitude filter and the image is complex" preprocess(cimg, cmask, m)
     end
 

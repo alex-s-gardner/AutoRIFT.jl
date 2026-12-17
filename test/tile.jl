@@ -1,5 +1,5 @@
 using AutoRIFT: ImagePair, gridpoints, params, scatter, issearchable,
-                chip_bounds, search_bounds, Highpass, Wallis, NoPreprocess, Deramp, extent,
+                chip_bounds, search_bounds, Highpass, Wallis, WallisHighpass, NoPreprocess, Deramp, extent,
                 autorift
 
 @testset "filter_reach is the measured reach" begin
@@ -41,6 +41,10 @@ using AutoRIFT: ImagePair, gridpoints, params, scatter, issearchable,
         @test AutoRIFT.filter_reach(Wallis(; width = w)) > measured_reach(Wallis(; width = w))
         @test AutoRIFT.filter_reach(Wallis(; width = w)) ==
               2 * AutoRIFT.filter_reach(Highpass(w))
+        # `WallisHighpass` takes a box mean of a box mean, so its output reaches two half-widths, and the
+        # trait is that reach.
+        @test measured_reach(WallisHighpass(; width = w)) == 2 * (w ÷ 2)
+        @test AutoRIFT.filter_reach(WallisHighpass(; width = w)) == measured_reach(WallisHighpass(; width = w))
     end
 
     # The derivative filters are a single convolution, so their reach is the kernel half-width.
@@ -1026,11 +1030,11 @@ end
     end
 end
 
-@testset "a Wallis-filtered run is cached and pooled like a high-passed one" begin
-    m = Wallis(5, 0.0)
+@testset "a $(nameof(typeof(m)))-filtered run is cached and pooled like a high-passed one" for m in
+        (Wallis(5, 0.0), WallisHighpass(5, 0.0))
     @test AutoRIFT._poolable(m)
 
-    # A cached Wallis tile against the whole-image filter: values and eroded mask, on a miss and a hit,
+    # A cached tile against the whole-image filter: values and eroded mask, on a miss and a hit,
     # over an image with a hole the erosion has to reach.
     rng = MersenneTwister(4)
     img = 100 .+ 20 .* rand(rng, Float32, 300, 260)
@@ -1038,9 +1042,7 @@ end
     mask = isfinite.(img)
     pair = ImagePair(img, img .+ 0.5f0; reference_valid = mask, secondary_valid = mask)
     w = AutoRIFT.filter_width(m)
-    truth_f = AutoRIFT.wallis(pair.reference, pair.reference_valid, w, 0.0)
-    truth_v = similar(mask)
-    AutoRIFT._filtered!(truth_f, truth_v, pair.reference_valid, w)
+    truth_f, truth_v = AutoRIFT.preprocess(pair.reference, pair.reference_valid, m)
     c = AutoRIFT.FilterTileCache(size(img), w; tile = 64)
     rows, cols = 30:200, 40:220
     fr = Matrix{Float32}(undef, length(rows), length(cols)); fs = similar(fr)
@@ -1062,6 +1064,6 @@ end
     untiled = AutoRIFT.correlate_multichip(AutoRIFT._prepare(raw, p), grid, p)
     for tile in (nothing, 128)
         assert_same_result(untiled, AutoRIFT.correlate_tiled(raw, grid, p, (320, 320), tile),
-                           "Wallis, filter tile $tile")
+                           "$(nameof(typeof(m))), filter tile $tile")
     end
 end

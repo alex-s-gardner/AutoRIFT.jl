@@ -1075,11 +1075,12 @@ _as_matrix_bool(m::AbstractMatrix{Bool}) = Matrix{Bool}(m)
 
 `method`'s filtered values of `img` into `out`, for the methods [`AutoRIFT._poolable`](@ref) covers; the
 eroded mask is [`AutoRIFT._filtered!`](@ref)'s, applied afterwards. `scratch` is `highpass!`'s NaN-encoded
-copy, or `nothing`; `wallis!` allocates its own.
+copy, or `nothing`; `wallis!` and `wallis_highpass!` allocate their own.
 """
 function _filter_into! end
 _filter_into!(out, img, mask, m::Highpass, scratch) = highpass!(out, img, mask, filter_width(m); scratch)
 _filter_into!(out, img, mask, m::Wallis, _scratch) = wallis!(out, img, mask, m.width, m.min_std)
+_filter_into!(out, img, mask, m::WallisHighpass, _scratch) = wallis_highpass!(out, img, mask, m.width, m.min_std)
 
 """
     _ensure_filter_tile!(c, pair, m, ti, tj)
@@ -1093,7 +1094,7 @@ neighbors as in a block's read window.
 The check and derivation run under a per-tile lock, so two tasks wanting the same absent tile do not
 both derive it and a later reader sees a completed write.
 """
-function _ensure_filter_tile!(c::FilterTileCache, pair::ImagePair, m::Union{Highpass,Wallis},
+function _ensure_filter_tile!(c::FilterTileCache, pair::ImagePair, m::_PooledFilter,
                               ti::Integer, tj::Integer)
     k = (tj - 1) * c.ntiles[1] + ti
     @lock c.tiles[k] begin
@@ -1146,7 +1147,7 @@ over `rows`/`cols`, tile by tile, deriving each covering tile of `c` if absent a
 with the request.
 """
 function _cached_filtered_window!(dest_fr, dest_rv, dest_fs, dest_sv,
-                                  c::FilterTileCache, pair::ImagePair, m::Union{Highpass,Wallis},
+                                  c::FilterTileCache, pair::ImagePair, m::_PooledFilter,
                                   rows::AbstractUnitRange, cols::AbstractUnitRange)
     for tj in _filter_tile_span(c, cols), ti in _filter_tile_span(c, rows)
         _ensure_filter_tile!(c, pair, m, ti, tj)
@@ -1251,10 +1252,10 @@ function _prepared_block_pair(buf::BlockBuffers, pair::ImagePair, rows, cols, p:
     return _prepare_block(buf, raw, p, p.preprocess, length(rows), length(cols))
 end
 
-# Filtering a block into pooled storage, for the filters that have an in-place form: `Highpass` and
-# `Wallis`, the ones a production driver runs inside the correlator. Anything else falls through to the
+# Filtering a block into pooled storage, for the filters that have an in-place form (`_PooledFilter`),
+# the ones a production driver runs inside the correlator. Anything else falls through to the
 # allocating path below: correct, and costing a filter output per block.
-function _prepare_block(buf::BlockBuffers, raw::ImagePair, p::Params, m::Union{Highpass,Wallis},
+function _prepare_block(buf::BlockBuffers, raw::ImagePair, p::Params, m::_PooledFilter,
                         nr::Int, nc::Int)
     w = filter_width(m)
     fr = @view buf.filtered_reference[1:nr, 1:nc]
